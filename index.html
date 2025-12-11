@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>중학교 자리 배치 도우미</title>
+    <!-- Tailwind CSS 로드 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* 커스텀 스크롤바 스타일링 */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 8px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background-color: #cbd5e1; /* slate-300 */
+            border-radius: 4px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #f1f5f9; /* slate-100 */
+        }
+
+        /* 폰트 설정 */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f1f5f9; /* slate-100 */
+        }
+    </style>
+    <script>
+        // 초기 상태 변수
+        let students = []; // 전체 학생 명단
+        let assignedSeats = []; // 현재 배치된 학생 (grid structure)
+        let rows = 5;
+        let cols = 5;
+        let selectedStudentForPin = null; // 고정할 학생을 선택했을 때 저장
+        
+        // ====================================================================
+        // 헬퍼 함수
+        // ====================================================================
+
+        // 배열 셔플 함수 (Fisher-Yates)
+        const shuffleArray = (array) => {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+            return array;
+        };
+        
+        // ====================================================================
+        // 상태 관리 및 렌더링 함수
+        // ====================================================================
+        
+        // 학생 수 및 좌석 수 업데이트를 위한 함수
+        const studentCountElement = document.getElementById('studentCount');
+        const updateCount = () => {
+            // DOM이 로드된 후 실행되도록 보호
+            if (studentCountElement) {
+                studentCountElement.textContent = students.length;
+                document.getElementById('seatCount').textContent = rows * cols;
+            }
+        };
+
+        /**
+         * 학생 명단 입력창의 텍스트를 파싱하여 students 배열을 업데이트합니다.
+         */
+        const updateRoster = () => {
+            const rosterInput = document.getElementById('rosterInput').value.trim();
+            
+            // 이름이 공백이 아닌 경우만 필터링
+            students = rosterInput.split('\n')
+                                  .map(name => name.trim())
+                                  .filter(name => name.length > 0)
+                                  .map((name, index) => ({ id: crypto.randomUUID(), name: name, initialIndex: index + 1 }));
+
+            renderRosterList();
+            // 명단이 바뀌면 자리 배치도 초기화
+            initializeAssignedSeats();
+            renderSeatingChart();
+            updateCount(); // 카운트 업데이트 추가
+        };
+
+        /**
+         * 행/열 입력값을 가져와 rows, cols 변수를 업데이트합니다.
+         */
+        const updateGridSize = () => {
+            const rowInput = document.getElementById('rowInput');
+            const colInput = document.getElementById('colInput');
+            
+            // 유효성 검사 및 값 업데이트
+            const newRows = parseInt(rowInput.value) || 0;
+            const newCols = parseInt(colInput.value) || 0;
+
+            if (newRows > 0 && newRows <= 20) {
+                rows = newRows;
+            } else {
+                rowInput.value = rows; // 유효하지 않으면 이전 값으로 되돌림
+            }
+            
+            if (newCols > 0 && newCols <= 20) {
+                cols = newCols;
+            } else {
+                colInput.value = cols; // 유효하지 않으면 이전 값으로 되돌림
+            }
+
+            // 크기가 바뀌면 자리 배치도 초기화 및 렌더링
+            initializeAssignedSeats();
+            renderSeatingChart();
+            updateCount(); // 카운트 업데이트 추가
+        };
+
+        /**
+         * assignedSeats 배열을 초기화하고 고정 상태를 재설정합니다.
+         */
+        const initializeAssignedSeats = () => {
+            const totalSeats = rows * cols;
+            const currentPinned = [];
+            
+            // 이전 배치에서 고정된 학생들만 찾아서 유지
+            assignedSeats.flat().forEach(seat => {
+                if (seat && seat.isPinned) {
+                    // 고정된 학생이 현재 명단에도 있는지 확인
+                    const foundStudent = students.find(s => s.id === seat.id);
+                    if (foundStudent) {
+                        currentPinned.push(seat);
+                    }
+                }
+            });
+
+            assignedSeats = [];
+            let pinnedIndex = 0;
+
+            // 새로운 행/열 크기에 맞춰 assignedSeats를 2D 배열로 초기화
+            for (let i = 0; i < rows; i++) {
+                assignedSeats[i] = [];
+                for (let j = 0; j < cols; j++) {
+                    const seat = { row: i, col: j, student: null, isPinned: false };
+                    
+                    // 기존 고정된 학생을 새로운 위치에 재배치 (위치 기반으로 재배치)
+                    const oldPin = currentPinned.find(p => p.row === i && p.col === j);
+                    if (oldPin) {
+                         // 명단에 있는 학생 정보로 업데이트 (이름 등이 바뀌었을 수 있음)
+                        const studentInRoster = students.find(s => s.id === oldPin.student.id);
+                        if (studentInRoster) {
+                            seat.student = studentInRoster;
+                            seat.isPinned = true;
+                        }
+                    }
+                    assignedSeats[i][j] = seat;
+                }
+            }
+        };
+
+        /**
+         * 무작위 자리 배치를 실행하고 렌더링합니다.
+         */
+        const randomizeSeating = () => {
+            if (students.length === 0) {
+                showMessage("명단이 비어있습니다. 학생 이름을 입력해주세요.", 'bg-red-100 border-red-400 text-red-700');
+                return;
+            }
+            
+            const totalSeats = rows * cols;
+            if (students.length > totalSeats) {
+                showMessage(`학생 수 (${students.length}명)가 좌석 수 (${totalSeats}석)보다 많습니다. 행/열을 늘려주세요.`, 'bg-yellow-100 border-yellow-400 text-yellow-700');
+                return;
+            }
+
+            // 1. 고정된 학생 목록 및 빈 자리 목록 정리
+            const availableStudents = [];
+            const emptySeats = [];
+            const pinnedStudentIds = new Set();
+            
+            // assignedSeats 배열을 순회하며 상태 정리
+            for (let i = 0; i < rows; i++) {
+                for (let j = 0; j < cols; j++) {
+                    const seat = assignedSeats[i][j];
+                    if (seat.isPinned && seat.student) {
+                        pinnedStudentIds.add(seat.student.id);
+                        // 고정된 자리는 그대로 둠
+                    } else {
+                        // 고정되지 않은 자리는 비움
+                        seat.student = null;
+                        seat.isPinned = false;
+                        emptySeats.push(seat);
+                    }
+                }
+            }
+
+            // 2. 고정되지 않은 학생들만 추출하여 셔플
+            students.forEach(s => {
+                if (!pinnedStudentIds.has(s.id)) {
+                    availableStudents.push(s);
+                }
+            });
+            
+            shuffleArray(availableStudents);
+
+            // 3. 빈 자리에 남은 학생들 순차적으로 배치
+            for (let i = 0; i < availableStudents.length && i < emptySeats.length; i++) {
+                const seat = emptySeats[i];
+                seat.student = availableStudents[i];
+                // isPinned는 false 상태 유지
+            }
+            
+            // 4. 나머지 빈 자리는 student: null 유지
+            
+            renderSeatingChart();
+            showMessage("자리 배치가 완료되었습니다!", 'bg-green-100 border-green-400 text-green-700');
+        };
+
+        /**
+         * 학생 명단 리스트 (고정 대기열)를 렌더링합니다.
+         */
+        const renderRosterList = () => {
+            const rosterListDiv = document.getElementById('rosterList');
+            if (!rosterListDiv) return;
+            
+            // 현재 배치된 학생 ID 목록 추출
+            const assignedIds = new Set(
+                assignedSeats.flat()
+                    .filter(seat => seat.student)
+                    .map(seat => seat.student.id)
+            );
+
+            // 아직 배치되지 않은 학생들만 필터링
+            const unassignedStudents = students.filter(s => !assignedIds.has(s.id));
+
+            rosterListDiv.innerHTML = unassignedStudents.length === 0 
+                ? '<p class="text-gray-500 italic">모든 학생이 배치되었습니다.</p>' 
+                : '';
+
+            unassignedStudents.forEach(student => {
+                const isSelected = selectedStudentForPin && selectedStudentForPin.id === student.id;
+                
+                const studentItem = document.createElement('div');
+                studentItem.className = `p-2 my-1 rounded-lg cursor-pointer transition duration-150 ease-in-out 
+                                         ${isSelected ? 'bg-indigo-600 text-white shadow-lg ring-2 ring-indigo-300' : 'bg-white hover:bg-gray-50 border border-gray-200'}`;
+                studentItem.textContent = `${student.initialIndex}. ${student.name}`;
+                studentItem.onclick = () => selectStudentToPin(student);
+                rosterListDiv.appendChild(studentItem);
+            });
+            
+            // 고정 선택 상태 업데이트
+            const pinStatusDiv = document.getElementById('pinStatus');
+            if (pinStatusDiv) {
+                if (selectedStudentForPin) {
+                    pinStatusDiv.innerHTML = `<span class="font-semibold text-indigo-700">${selectedStudentForPin.name}</span> 학생을 배치할 자리를 클릭하세요.`;
+                    pinStatusDiv.className = 'mt-3 p-3 bg-indigo-100 border-l-4 border-indigo-500 text-indigo-700 rounded-r shadow';
+                } else {
+                    pinStatusDiv.innerHTML = '자리 고정: 왼쪽 명단에서 학생을 선택 후, 아래 교실 자리 클릭.';
+                    pinStatusDiv.className = 'mt-3 p-3 bg-gray-100 border-l-4 border-gray-400 text-gray-700 rounded-r shadow';
+                }
+            }
+        };
+
+        /**
+         * 특정 학생을 고정 대상으로 선택합니다.
+         */
+        const selectStudentToPin = (student) => {
+            if (selectedStudentForPin && selectedStudentForPin.id === student.id) {
+                // 이미 선택된 학생을 다시 클릭하면 선택 해제
+                selectedStudentForPin = null;
+            } else {
+                // 새로운 학생 선택
+                selectedStudentForPin = student;
+            }
+            renderRosterList(); // 리스트 갱신 (선택 표시)
+        };
+        
+        /**
+         * 교실 배치도를 렌더링합니다.
+         */
+        const renderSeatingChart = () => {
+            const chartDiv = document.getElementById('seatingChart');
+            if (!chartDiv) return;
+
+            // CSS Grid 설정
+            chartDiv.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+
+            chartDiv.innerHTML = '';
+            
+            // assignedSeats 배열이 행/열 크기에 맞지 않으면 초기화
+            if (assignedSeats.length !== rows || (rows > 0 && assignedSeats[0].length !== cols)) {
+                initializeAssignedSeats();
+            }
+
+            assignedSeats.flat().forEach(seat => {
+                const studentName = seat.student ? seat.student.name : '빈자리';
+                const isPinned = seat.isPinned;
+                const isEmpty = !seat.student;
+                
+                let bgColor = 'bg-white';
+                let borderColor = 'border-gray-300';
+                let textColor = 'text-gray-800';
+                let icon = '';
+
+                if (isPinned) {
+                    bgColor = 'bg-yellow-400';
+                    borderColor = 'border-yellow-600';
+                    textColor = 'text-gray-900 font-bold';
+                    icon = `<span class="absolute top-1 right-1 text-sm">📌</span>`;
+                } else if (!isEmpty) {
+                    bgColor = 'bg-blue-200 hover:bg-blue-300';
+                    borderColor = 'border-blue-400';
+                    textColor = 'text-blue-900';
+                } else {
+                    bgColor = 'bg-white hover:bg-gray-100';
+                    borderColor = 'border-gray-300';
+                    textColor = 'text-gray-500 italic';
+                }
+
+                const seatElement = document.createElement('div');
+                seatElement.className = `relative p-2 m-1 h-20 flex flex-col justify-center items-center text-center 
+                                         rounded-xl border-2 shadow-md transition duration-200 cursor-pointer 
+                                         ${bgColor} ${borderColor} ${textColor}`;
+                seatElement.innerHTML = `${icon} <span class="text-sm md:text-base truncate w-full px-1">${studentName}</span>`;
+                
+                // 자리 클릭 이벤트 리스너
+                seatElement.onclick = () => handleSeatClick(seat.row, seat.col);
+                
+                chartDiv.appendChild(seatElement);
+            });
+            
+            renderRosterList(); // 명단 리스트 업데이트 (자리 배치 상태 반영)
+        };
+
+        /**
+         * 자리 클릭 핸들러 (고정 또는 해제)
+         */
+        const handleSeatClick = (r, c) => {
+            const seat = assignedSeats[r][c];
+
+            if (selectedStudentForPin) {
+                // 고정할 학생이 선택된 경우: 해당 자리에 학생 고정
+                
+                // 1. 기존에 이 자리에 있던 학생을 '빈자리'로 되돌림 (고정 해제)
+                if (seat.student && seat.isPinned) {
+                    // 고정 해제는 이 학생이 다른 곳으로 옮겨질 때만 자동으로 됨.
+                    // 명단에서 선택한 학생이 이미 고정된 학생이라면, 그 고정된 자리에서 학생을 해제
+                    // (이 기능은 너무 복잡해지므로, 현재는 덮어쓰기로 간소화)
+                }
+                
+                // 2. 새로운 학생을 고정
+                seat.student = selectedStudentForPin;
+                seat.isPinned = true;
+                
+                showMessage(`${selectedStudentForPin.name} 학생이 [${r + 1}행 ${c + 1}열]에 고정되었습니다.`, 'bg-indigo-100 border-indigo-400 text-indigo-700');
+                
+                // 3. 고정 완료 후 선택 해제
+                selectedStudentForPin = null;
+
+            } else if (seat.isPinned) {
+                // 고정할 학생이 선택되지 않은 경우: 고정된 학생 클릭 시 고정 해제
+                const unpinnedStudentName = seat.student.name;
+                seat.student = null;
+                seat.isPinned = false;
+                showMessage(`${unpinnedStudentName} 학생의 고정이 해제되었습니다.`, 'bg-yellow-100 border-yellow-400 text-yellow-700');
+
+            } else {
+                // 고정할 학생이 선택되지 않은 경우: 무작위 배치된 학생 클릭 시 '빈자리'로 되돌림
+                if (seat.student) {
+                    showMessage(`${seat.student.name} 학생이 명단으로 돌아갔습니다. '무작위 배치'를 다시 실행하세요.`, 'bg-gray-100 border-gray-400 text-gray-700');
+                    seat.student = null; // 빈자리로 만듦
+                } else {
+                    showMessage("고정할 학생을 먼저 명단에서 선택해주세요.", 'bg-blue-100 border-blue-400 text-blue-700');
+                }
+            }
+            
+            renderSeatingChart();
+        };
+
+        /**
+         * 메시지 창 표시
+         */
+        const showMessage = (text, classes = 'bg-green-100 border-green-400 text-green-700') => {
+            const messageBox = document.getElementById('messageBox');
+            messageBox.textContent = text;
+            messageBox.className = `p-3 mb-4 rounded-lg border-l-4 shadow transition-opacity duration-300 ${classes}`;
+            messageBox.style.opacity = 1;
+            
+            clearTimeout(messageBox.timeout);
+            messageBox.timeout = setTimeout(() => {
+                messageBox.style.opacity = 0;
+            }, 5000);
+        };
+
+        // ====================================================================
+        // 초기화 및 이벤트 리스너 설정
+        // ====================================================================
+
+        document.addEventListener('DOMContentLoaded', () => {
+            // 초기 행/열 값 설정
+            document.getElementById('rowInput').value = rows;
+            document.getElementById('colInput').value = cols;
+            
+            // 초기 배치 렌더링
+            updateGridSize();
+
+            // 이벤트 리스너 연결
+            document.getElementById('rosterInput').addEventListener('input', updateRoster);
+            document.getElementById('rowInput').addEventListener('change', updateGridSize);
+            document.getElementById('colInput').addEventListener('change', updateGridSize);
+            document.getElementById('randomizeButton').addEventListener('click', randomizeSeating);
+        });
+        
+    </script>
+</head>
+<body class="p-4 md:p-8">
+
+    <!-- 1. 앱 제목 카드 (디자인 요구사항 1) -->
+    <header class="mb-6">
+        <div class="max-w-4xl mx-auto p-4 rounded-xl shadow-lg bg-indigo-500 text-white">
+            <h1 class="text-3xl font-extrabold text-center tracking-tight">
+                중학교 교실 자리 배치 도우미
+            </h1>
+        </div>
+    </header>
+
+    <!-- 메시지 박스 -->
+    <div id="messageBox" class="opacity-0 transition-opacity duration-300 max-w-4xl mx-auto" role="alert"></div>
+
+    <main class="max-w-4xl mx-auto">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            
+            <!-- 왼쪽 제어판 영역 (1/3) -->
+            <div class="lg:col-span-1 space-y-6">
+
+                <!-- 3. 행/열 입력 박스 (디자인 요구사항 3) -->
+                <div class="bg-white p-5 rounded-xl shadow-lg border border-gray-200">
+                    <h2 class="text-xl font-bold mb-3 text-gray-700">교실 크기 설정</h2>
+                    <p class="text-sm text-gray-500 mb-4">책상의 행(세로)과 열(가로) 수를 입력하세요. (최대 20x20)</p>
+                    
+                    <div class="flex space-x-4">
+                        <div class="flex-1">
+                            <label for="rowInput" class="block text-sm font-medium text-gray-700">행 수 (Row)</label>
+                            <input type="number" id="rowInput" min="1" max="20" placeholder="행" class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border" value="5">
+                        </div>
+                        <div class="flex-1">
+                            <label for="colInput" class="block text-sm font-medium text-gray-700">열 수 (Column)</label>
+                            <input type="number" id="colInput" min="1" max="20" placeholder="열" class="mt-1 block w-full rounded-lg border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border" value="5">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2. 학생 명단 입력 카드 (디자인 요구사항 2) -->
+                <div class="bg-white p-5 rounded-xl shadow-lg border border-gray-200">
+                    <h2 class="text-xl font-bold mb-3 text-gray-700">학생 명단 입력/관리</h2>
+                    <p class="text-sm text-gray-500 mb-3">학생 이름을 한 줄에 한 명씩 입력하세요.</p>
+                    
+                    <textarea id="rosterInput" rows="10" placeholder="예시:&#10;김민준&#10;이서연&#10;박지후&#10;최예나&#10;..." 
+                              class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 resize-y"
+                              aria-label="학생 명단 입력창"></textarea>
+                    
+                    <p class="text-xs text-gray-400 mt-1">총 <span id="studentCount">0</span>명</p>
+                </div>
+
+                <!-- 고정 상태 안내 및 무작위 배치 버튼 -->
+                <div class="space-y-4">
+                    <div id="pinStatus" class="mt-3 p-3 bg-gray-100 border-l-4 border-gray-400 text-gray-700 rounded-r shadow">
+                        자리 고정: 왼쪽 명단에서 학생을 선택 후, 아래 교실 자리 클릭.
+                    </div>
+                    
+                    <button id="randomizeButton" 
+                            class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 px-4 rounded-xl shadow-lg transition duration-200 transform hover:scale-[1.01] focus:outline-none focus:ring-4 focus:ring-indigo-500 focus:ring-opacity-50">
+                        ✨ 무작위 자리 배치 실행
+                    </button>
+                </div>
+            </div>
+
+            <!-- 오른쪽 교실 배치도 및 고정 학생 목록 영역 (2/3) -->
+            <div class="lg:col-span-2 space-y-6">
+                
+                <!-- 현재 고정 가능한 학생 목록 (Pinning List) -->
+                <div class="bg-white p-5 rounded-xl shadow-lg border border-gray-200">
+                    <h2 class="text-xl font-bold mb-3 text-gray-700">📌 고정 대기 명단 (미배치 학생)</h2>
+                    <div id="rosterList" class="max-h-64 overflow-y-auto custom-scrollbar p-2 -m-2 rounded-lg bg-gray-50">
+                        <p class="text-gray-500 italic">학생 명단을 입력하면 여기에 미배치 학생 목록이 표시됩니다.</p>
+                    </div>
+                    <p class="text-xs text-gray-500 mt-2">
+                        학생 이름을 클릭하여 고정 대상으로 선택한 후, 아래 교실 배치도에서 원하는 자리를 클릭하여 고정하세요.
+                    </p>
+                </div>
+
+                <!-- 교실 배치도 -->
+                <div class="bg-white p-5 rounded-xl shadow-lg border border-gray-200">
+                    <h2 class="text-xl font-bold mb-4 text-gray-700">교실 배치도 (총 <span id="seatCount">25</span>석)</h2>
+                    
+                    <!-- 칠판 영역 -->
+                    <div class="text-center p-2 mb-4 bg-gray-700 text-white font-semibold rounded-lg shadow-inner">
+                        칠판 (교탁)
+                    </div>
+
+                    <!-- 자리 Grid -->
+                    <div id="seatingChart" class="grid gap-2">
+                        <!-- 자리 요소들이 여기에 JS로 렌더링됩니다. -->
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // 초기 데이터 (예시)
+        document.getElementById('rosterInput').value = `김민준
+이서연
+박지후
+최예나
+정하윤
+오도현
+유채린
+한승우
+강지아
+윤서진
+배준영
+서아윤
+조민재
+이하은
+손정현
+임나영
+구태민
+문지수
+신동건
+전가은
+`;
+        updateRoster(); // 초기 명단 파싱 및 렌더링
+    </script>
+</body>
+</html>
